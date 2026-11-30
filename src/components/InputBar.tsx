@@ -3,17 +3,19 @@ import { createPortal } from 'react-dom'
 import { deleteFavoriteCollection, useStore, submitTask, submitAgentMessage, stopAgentResponse, stopBatchPrompts, addImageFromFile, removeMultipleTasks, taskMatchesFilterStatus, taskMatchesSearchQuery } from '../store'
 import { DEFAULT_PARAMS, type TaskRecord } from '../types'
 import { getInputImageLimit, getInputImageProfile } from '../lib/inputImageLimits'
-import { getActiveAgentRounds } from '../lib/agentConversationState'
+import { getAgentInputHistory } from '../lib/agentConversationState'
 import { createSettingsForApiProfile, getCustomProviderDefinition, getActiveApiProfile, getAgentImageApiProfile, getApiProfileModelGroups } from '../lib/apiProfiles'
-import { getImageModelFamily, isVectorOrAnimatedFormat } from '../lib/imageModels'
+import { getImageModelFamily } from '../lib/imageModels'
 import { getImageSearchSupport, getImageThinkingSupport } from '../lib/imageSearch'
+import { getTopDialog } from '../lib/dialogLayers'
 import { ensureImageCached, getCachedImage } from '../lib/imageCache'
 import { toReferenceImage } from '../lib/inputImages'
 import { splitBatchPrompts } from '../lib/batchPrompts'
-import { DEFAULT_FAL_IMAGE_SIZE, getChangedParams, getOutputImageLimitForSettings, getMaskDisabledReason, getParamDisabledReasons, normalizeParamsForSettings, supportsTransparentOutput } from '../lib/paramCompatibility'
+import { DEFAULT_FAL_IMAGE_SIZE, getChangedParams, getMaskDisabledReason, normalizeParamsForSettings } from '../lib/paramCompatibility'
 import { getAtImageQuery, getImageComments, getImageMentionLabel, getPromptIndexFromVisibleIndex, getPromptMentionParts, imageMentionMatches, insertImageMentionAtVisibleRange, insertTextMentionAtVisibleRange, isCursorInSelectedImageMention, stripImageMentionMarkers } from '../lib/promptImageMentions'
 import { normalizeCodexCliImageSize, normalizeImageSize } from '../lib/size'
 import { getSeedreamSize, getSeedreamSizeParams } from '../lib/imageModelParams'
+import { getImageParameterControls } from '../lib/imageParameterControls'
 import { createMaskPreviewDataUrl } from '../lib/canvasImage'
 import { getSafeBoundingClientRect } from '../lib/domRect'
 import { suppressGlobalClicks } from '../lib/clickSuppression'
@@ -25,7 +27,6 @@ import { useVisibleTasks } from '../hooks/usePrivacyMode'
 import { downloadImageEntriesAsZip, downloadImageIds, formatExportFileTime, getDownloadErrorMessage, getTaskOutputImageZipEntries, withSaveLocation } from '../lib/downloadImages'
 import { pickSaveDir } from '../lib/saveFile'
 import { isTauri } from '../lib/platform'
-import type { SelectOption } from './Select'
 import SizePickerModal from './SizePickerModal'
 import { CloseIcon, CollapseIcon, ExpandIcon, LinkIcon, SketchIcon } from './icons'
 import { CommentBadge } from './CommentMarks'
@@ -125,6 +126,7 @@ export default function InputBar() {
   const defaultFavoriteCollectionId = useStore((s) => s.defaultFavoriteCollectionId)
   const agentConversations = useStore((s) => s.agentConversations)
   const activeAgentConversationId = useStore((s) => s.activeAgentConversationId)
+  const agentEditingRoundId = useStore((s) => s.agentEditingRoundId)
   const filterStatus = useStore((s) => s.filterStatus)
   const filterFavorite = useStore((s) => s.filterFavorite)
   const activeFavoriteCollectionId = useStore((s) => s.activeFavoriteCollectionId)
@@ -484,8 +486,10 @@ export default function InputBar() {
   const hasSubmitApiConfig = Boolean(activeProfile.apiKey)
   // 批量进行中暂停画廊和 Agent 的提交，需等待完成或停止后再提交
   const batchRunning = Boolean(batchProgress)
-  const maskDisabledReason = maskDraft ? getMaskDisabledReason(activeProfile, params.output_format) : undefined
-  const canSubmit = Boolean(prompt.trim() && hasSubmitApiConfig && !activeAgentIsRunning && !batchRunning && !maskDisabledReason)
+  const parameterControls = getImageParameterControls(effectiveSettings, activeProfile, params, { hasInputImages: inputImages.length > 0, agent: appMode === 'agent' })
+  const maskDisabledReason = maskDraft ? getMaskDisabledReason(activeProfile, parameterControls.output.format) : undefined
+  const loadingImages = inputImages.some((img) => !img.dataUrl)
+  const canSubmit = Boolean(prompt.trim() && hasSubmitApiConfig && !activeAgentIsRunning && !batchRunning && !maskDisabledReason && !loadingImages)
   const batchEnabled = appMode === 'gallery' && settings.showBatchPrompt && settings.batchPromptEnabled
   // 批量进行中始终在画廊显示入口，以便查看进度和停止
   const showBatch = appMode === 'gallery' && (settings.showBatchPrompt || batchRunning)
@@ -501,9 +505,12 @@ export default function InputBar() {
     ? `${maskDisabledReason}，请移除遮罩或切换模型／格式`
     : !hasSubmitApiConfig
     ? '尚未完成 API 配置，请在右上角设置中进行'
+    : loadingImages
+    ? '正在读取参考图'
     : appMode === 'agent'
     ? '画廊批量任务进行中，请等待完成或回到画廊停止后再提交'
     : '批量任务进行中，请等待完成或停止后再提交'
+  const showSubmitTooltip = submitHover && (activeAgentIsRunning || !hasSubmitApiConfig || batchRunning || Boolean(maskDisabledReason) || loadingImages)
   const promptPlaceholder = batchEnabled
     ? '每条提示词之间空两行分隔，可输入 @ 来指定参考图...'
     : '描述你想生成的图片，可输入 @ 来指定参考图...'
@@ -529,23 +536,23 @@ export default function InputBar() {
   const activeProvider = activeProfile.provider
   const isFalProvider = activeProvider === 'fal'
   const agentAutoImageCount = appMode === 'agent'
-  const moderationDisabled = isFalProvider
+  const moderationDisabled = Boolean(parameterControls.parameters.moderation.disabledReason)
   const transparentOutputAvailable = appMode === 'gallery'
-  const showTransparentOutputControl = transparentOutputAvailable && supportsTransparentOutput(effectiveSettings, activeProfile, params.output_format)
-  const transparentOutputEnabled = transparentOutputAvailable && showTransparentOutputControl && params.transparent_output
-  const compressionDisabled = params.output_format === 'png' || isVectorOrAnimatedFormat(params.output_format) || isFalProvider
+  const showTransparentOutputControl = transparentOutputAvailable && !parameterControls.output.transparentReason
+  const compressionDisabled = Boolean(parameterControls.parameters.output_compression.disabledReason)
   // 不可用的参数和格式仍然显示，置灰并说明原因
-  const disabledReasons = getParamDisabledReasons(activeProfile, { hasInputImages: inputImages.length > 0, agent: appMode === 'agent' })
-  const outputImageLimit = getOutputImageLimitForSettings(effectiveSettings, params.output_format)
+  const disabledReasons = parameterControls.disabledReasons
+  const outputImageLimit = parameterControls.output.limit
   const nDraftValue = Number(nInput)
   const effectiveNValue = Number.isNaN(nDraftValue) ? params.n : nDraftValue
   const streamConcurrentByN = activeProfile.provider === 'openai' && !getImageModelFamily(activeProfile) && activeProfile.streamImages === true && !agentAutoImageCount && effectiveNValue > 1
   const nLimitHintText = agentAutoImageCount
     ? 'Agent 模式下数量由模型根据提示词自动决定'
-    : isFalProvider && params.output_format === 'svg'
+    : isFalProvider && parameterControls.output.format === 'svg'
       ? 'SVG 格式最多生成 1 张图片'
       : `最大请求数量为 ${outputImageLimit}`
-  const sizeFamily = getImageModelFamily(activeProfile)
+  const imageSize = parameterControls.imageSize
+  const sizeFamily = imageSize ? imageSize.mode === 'pixels' ? null : 'custom' : getImageModelFamily(activeProfile)
   const displaySize = sizeFamily === 'seedream'
     ? getSeedreamSize(activeProfile, params)
     : disabledReasons.autoSize && params.size === 'auto'
@@ -553,14 +560,7 @@ export default function InputBar() {
       : (activeProfile.codexCli ? normalizeCodexCliImageSize(params.size) : normalizeImageSize(params.size)) || DEFAULT_PARAMS.size
   const sizePickerCurrentSize = sizeFamily === 'seedream' ? displaySize : disabledReasons.autoSize && params.size === 'auto' ? DEFAULT_FAL_IMAGE_SIZE : params.size
 
-  const qualityOptions: SelectOption[] = [
-    { label: 'auto', value: 'auto', disabledReason: disabledReasons.autoQuality },
-    { label: 'low', value: 'low' },
-    { label: 'medium', value: 'medium' },
-    { label: 'high', value: 'high' },
-    { label: 'xhigh', value: 'xhigh', disabledReason: disabledReasons.extendedQuality },
-    { label: 'max', value: 'max', disabledReason: disabledReasons.extendedQuality },
-  ]
+  const qualityOptions = parameterControls.parameters.quality.options ?? []
   const inputImageLimit = getInputImageLimit(activeProfile)
   const uploadImageTooltipText = '添加图片'
   const transparentOutputHint = useHintTooltip()
@@ -584,7 +584,7 @@ export default function InputBar() {
   const visiblePrompt = stripImageMentionMarkers(prompt)
   const agentOutputImageOptions = useMemo<AtImageOption[]>(() => {
     if (!activeAgentConversation) return []
-    return getActiveAgentRounds(activeAgentConversation).flatMap((round) =>
+    return getAgentInputHistory(activeAgentConversation, agentEditingRoundId).flatMap((round) =>
       collectAgentRoundOutputImageSlots(round, tasks).flatMap((imageId, imageIndex) => {
         if (!imageId) return []
         const label = `@第${round.index}轮图${imageIndex + 1}`
@@ -597,7 +597,7 @@ export default function InputBar() {
         }
       }),
     )
-  }, [activeAgentConversation, tasks])
+  }, [activeAgentConversation, agentEditingRoundId, tasks])
   const atImageSourceCount = inputImages.length + agentOutputImageOptions.length
   const atImageQuery = isCursorInSelectedImageMention(prompt, cursorPosition)
     ? null
@@ -947,7 +947,6 @@ export default function InputBar() {
   const handlePromptPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     const text = e.clipboardData.getData('text/plain')
     if (!text) return
-    if (Array.from(e.clipboardData.items).some((item) => item.type.startsWith('image/'))) return
 
     e.preventDefault()
     insertPromptTextAtSelection(text.replace(/\r\n?/g, '\n'))
@@ -972,6 +971,7 @@ export default function InputBar() {
   // 粘贴图片
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
+      if (getTopDialog()) return
       const items = e.clipboardData?.items
       if (!items) return
       const imageFiles: File[] = []
@@ -1712,6 +1712,7 @@ export default function InputBar() {
       params={params}
       setParams={setParams}
       activeProfile={activeProfile}
+      imageSize={imageSize}
       searchSupport={getImageSearchSupport(activeProfile, getCustomProviderDefinition(settings, activeProfile.provider))}
       thinkingSupport={getImageThinkingSupport(activeProfile, getCustomProviderDefinition(settings, activeProfile.provider))}
       modelGroups={visibleModelGroups}
@@ -1722,10 +1723,10 @@ export default function InputBar() {
       isFalProvider={isFalProvider}
       displaySize={displaySize}
       qualityOptions={qualityOptions}
+      parameterControls={parameterControls.parameters}
       selectClass={selectClass}
       transparentOutputAvailable={transparentOutputAvailable}
       showTransparentOutputControl={showTransparentOutputControl}
-      transparentOutputEnabled={transparentOutputEnabled}
       transparentOutputHint={transparentOutputHint}
       onTransparentOutputMenuOpenChange={handleTransparentOutputMenuOpenChange}
       compressionHint={compressionHint}
@@ -1997,7 +1998,7 @@ export default function InputBar() {
                   onMouseEnter={() => setSubmitHover(true)}
                   onMouseLeave={() => setSubmitHover(false)}
                 >
-                  <ButtonTooltip visible={(activeAgentIsRunning || !hasSubmitApiConfig || batchRunning || Boolean(maskDisabledReason)) && submitHover} text={submitTooltipText} />
+                  <ButtonTooltip visible={showSubmitTooltip} text={submitTooltipText} />
                   <button
                     onClick={() => activeAgentIsRunning ? stopActiveAgentResponse() : hasSubmitApiConfig ? submitCurrentMode() : setShowSettings(true)}
                     disabled={activeAgentIsRunning ? false : hasSubmitApiConfig ? !canSubmit : false}
@@ -2040,7 +2041,7 @@ export default function InputBar() {
                   onMouseEnter={() => setSubmitHover(true)}
                   onMouseLeave={() => setSubmitHover(false)}
                 >
-                  <ButtonTooltip visible={(activeAgentIsRunning || !hasSubmitApiConfig || batchRunning || Boolean(maskDisabledReason)) && submitHover} text={submitTooltipText} />
+                  <ButtonTooltip visible={showSubmitTooltip} text={submitTooltipText} />
                   <button
                     onClick={() => activeAgentIsRunning ? stopActiveAgentResponse() : hasSubmitApiConfig ? submitCurrentMode() : setShowSettings(true)}
                     disabled={activeAgentIsRunning ? false : hasSubmitApiConfig ? !canSubmit : false}

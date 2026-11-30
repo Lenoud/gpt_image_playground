@@ -1,5 +1,15 @@
 import type { CustomProviderDefinition } from '../types'
 
+export function getByPath(source: unknown, path: string | undefined): unknown {
+  if (!path) return source
+  return path.split('.').filter(Boolean).reduce<unknown>((current, key) => {
+    if (current == null) return undefined
+    if (/^\d+$/.test(key) && Array.isArray(current)) return current[Number(key)]
+    if (typeof current === 'object') return (current as Record<string, unknown>)[key]
+    return undefined
+  }, source)
+}
+
 /** Images 兼容接口的任务 ID 与 /tasks/{task_id} 查询协议 */
 export const OPENAI_IMAGE_TASK_PROVIDER: CustomProviderDefinition = {
   id: 'openai',
@@ -21,5 +31,5 @@ export function resolveCustomProviderModel(provider: CustomProviderDefinition, m
     const escaped = pattern.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')
     return new RegExp(`^${escaped}$`, 'i').test(model)
   }))
-  return override ? { ...provider, submit: override.submit, editSubmit: override.editSubmit, poll: override.poll ?? provider.poll } : provider
+  return override ? { ...provider, imageSize: override.imageSize ?? provider.imageSize, submit: override.submit, editSubmit: override.editSubmit, poll: override.poll ?? provider.poll } : provider
 }
