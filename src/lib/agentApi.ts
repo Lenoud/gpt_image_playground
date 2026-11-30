@@ -115,16 +115,16 @@ function createImageTool(params: TaskParams, profile: ApiProfile, maskDataUrl?: 
     type: 'image_generation',
     action: 'auto',
     output_format: params.output_format,
-    moderation: params.moderation,
   }
   const imageModel = getImageGenerationModel(profile)
   if (imageModel) tool.model = imageModel
 
   if (!profile.codexCli) {
     tool.size = params.size
+    tool.quality = params.quality
+    tool.moderation = params.moderation
   }
 
-  tool.quality = params.quality
   applyGptImage26Params(tool, params, profile)
 
   if (params.output_format !== 'png' && params.output_compression != null) {
@@ -741,6 +741,7 @@ export async function callBatchImageSingle(opts: {
   prompt: string
   referenceImageDataUrls: string[]
   referenceIds?: string[]
+  maskDataUrl?: string
   allowPromptRewrite?: boolean
   signal?: AbortSignal
   onImageToolStarted?: () => void | Promise<void>
@@ -780,32 +781,14 @@ export async function callBatchImageSingle(opts: {
       input = guardedPrompt
     }
 
-    // Build image_generation tool with current params
-    const tool: Record<string, unknown> = {
-      type: 'image_generation',
-      action: referenceImageDataUrls.length > 0 ? 'auto' : 'generate',
-      output_format: params.output_format,
-      moderation: params.moderation,
-      quality: params.quality,
-    }
-    const imageModel = getImageGenerationModel(profile)
-    if (imageModel) tool.model = imageModel
-    if (!profile.codexCli) {
-      tool.size = params.size
-    }
-    applyGptImage26Params(tool, params, profile)
-    if (params.output_format !== 'png' && params.output_compression != null) {
-      tool.output_compression = params.output_compression
-    }
-    if (profile.streamImages) {
-      tool.partial_images = profile.streamPartialImages ?? DEFAULT_STREAM_PARTIAL_IMAGES
-    }
+    const tool = createImageTool(params, profile, opts.maskDataUrl)
+    if (referenceImageDataUrls.length === 0) tool.action = 'generate'
 
     const body: Record<string, unknown> = {
       model: profile.model,
       input,
       tools: [tool],
-      tool_choice: 'required',
+      tool_choice: profile.codexCli ? 'auto' : 'required',
     }
     if (profile.reasoningEffort) body.reasoning = { effort: profile.reasoningEffort }
     if (profile.streamImages) {

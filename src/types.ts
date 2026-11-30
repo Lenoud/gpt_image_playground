@@ -44,6 +44,7 @@ export interface CustomProviderSubmitMapping {
   contentType?: CustomProviderContentType
   query?: Record<string, string>
   body?: Record<string, unknown>
+  omitValues?: Record<string, Array<string | number | boolean>>
   files?: CustomProviderFileMapping[]
   taskIdPath?: string
   result?: CustomProviderResultMapping
@@ -61,16 +62,31 @@ export interface CustomProviderPollMapping {
   result: CustomProviderResultMapping
 }
 
+export type CustomProviderImageSize = { mode: 'pixels' } | {
+  mode: 'aspect-ratio'
+  ratios: string[]
+  resolutions: string[]
+}
+
 export interface CustomProviderDefinition {
   id: string
   name: string
+  modelList?: {
+    path: string
+    listPath?: string
+    idPath?: string
+    nextCursorPath?: string
+    cursorParam?: string
+  }
   template?: CustomProviderTemplate
+  imageSize?: CustomProviderImageSize
   submit: CustomProviderSubmitMapping
   editSubmit?: CustomProviderSubmitMapping
   poll?: CustomProviderPollMapping
   /** 按顺序匹配模型 ID，支持 * 通配符；匹配后使用整套接口映射 */
   modelOverrides?: Array<{
     models: string[]
+    imageSize?: CustomProviderImageSize
     submit: CustomProviderSubmitMapping
     editSubmit?: CustomProviderSubmitMapping
     poll?: CustomProviderPollMapping
@@ -219,6 +235,8 @@ export const GIF_FRAME_DURATION_RANGE = { min: 20, max: 2000 }
 
 /** 参数面板中不可选的项及原因，undefined 表示可选 */
 export interface ParamDisabledReasons {
+  outputFormat?: string
+  moderation?: string
   complexity?: string
   gif?: string
   svg?: string
@@ -249,6 +267,17 @@ export interface TaskParams {
   frame_duration_ms: number
 }
 
+export interface ImageParameterControl {
+  type: 'string' | 'enum' | 'boolean' | 'integer'
+  visible: boolean
+  disabledReason?: string
+  options?: Array<{ label: string; value: string; disabledReason?: string }>
+  min?: number
+  max?: number
+  nullable?: boolean
+  hint?: string
+}
+
 export const DEFAULT_PARAMS: TaskParams = {
   size: 'auto',
   quality: 'auto',
@@ -258,6 +287,7 @@ export const DEFAULT_PARAMS: TaskParams = {
   moderation: 'auto',
   n: 1,
   transparent_output: false,
+  background: 'auto',
   frame_count: 9,
   frame_duration_ms: 200,
 }
@@ -352,6 +382,8 @@ export interface TaskRecord {
   markupImageId?: string | null
   /** 输出图片的 image store id 列表 */
   outputImages: string[]
+  /** 已删除图片在原始成功输出中的下标，保留历史会话图号 */
+  removedOutputImageIndices?: number[]
   /** 并发多图中失败的输出槽位，requestIndex 为从 0 开始的请求序号 */
   outputErrors?: Array<{ requestIndex: number; error: string }>
   /** 流式生成的中间步骤图片 id 列表，仅失败时保留供排查/下载 */
@@ -425,12 +457,18 @@ export interface AgentRound {
   index: number
   parentRoundId?: string | null
   userMessageId: string
+  /** 同一条用户输入的多个回复共享此标识，默认使用 userMessageId */
+  userBranchId?: string
   assistantMessageId?: string
   prompt: string
   inputImageIds: string[]
   maskTargetImageId?: string | null
   maskImageId?: string | null
   outputTaskIds: string[]
+  /** 共用任务在本轮历史中的提示词，图像引用按当前分支编号 */
+  outputTaskPrompts?: Record<string, string>
+  /** 已删除任务在本轮历史中占用的图号数量 */
+  deletedOutputTaskWidths?: Record<string, number>
   responseId?: string
   responseOutput?: ResponsesOutputItem[]
   status: AgentRoundStatus
@@ -443,6 +481,7 @@ export interface AgentConversation {
   id: string
   title: string
   activeRoundId?: string | null
+  visitedRoundIds?: string[]
   createdAt: number
   updatedAt: number
   rounds: AgentRound[]
